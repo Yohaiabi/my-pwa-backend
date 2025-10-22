@@ -5,7 +5,7 @@ from flask import Flask, jsonify, request # Import 'request' to handle incoming 
 from flask_cors import CORS
 from dotenv import load_dotenv
 from flask_bcrypt import Bcrypt # Import Bcrypt
-from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity
+from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity, jwt_required
 
 # --- App Configuration ---
 load_dotenv()
@@ -18,9 +18,9 @@ DATABASE_URL = os.getenv('DATABASE_URL')
 # --- Initialize Extensions ---
 bcrypt = Bcrypt(app) # Initialize Bcrypt for password hashing
 jwt = JWTManager(app) # Initialize JWT (we'll configure it more later)
-# We need a 'JWT_SECRET_KEY' for JWT to work. Add it to your .env file.
-# For now, we'll set a temporary one, but we MUST change it.
-app.config['JWT_SECRET_KEY'] = 'temp-secret-key-please-change-me' # This is temporary
+
+# We need a 'JWT_SECRET_KEY' for JWT to work.
+app.config['JWT_SECRET_KEY'] = os.getenv('JWT_SECRET_KEY')
 
 # --- Database Connection Function ---
 def get_db_connection():
@@ -71,16 +71,14 @@ def register_user():
         return jsonify({"error": "Email and password are required."}), 400
 
     # --- Email Validation ---
-    # A simple regex to check basic email format
     email_regex = r'^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-]{2,}$'
     if not re.match(email_regex, email):
         return jsonify({"error": "Invalid email format."}), 400
 
-    # 2. Hash the password
-    # We never store the plain text password
+    # Hash the password
     password_hash = bcrypt.generate_password_hash(password).decode('utf-8')
 
-    # 3. Save the new user to the database
+    # Save the new user to the database
     conn = get_db_connection()
     if not conn:
         return jsonify({"error": "Database connection failed."}), 500
@@ -110,12 +108,11 @@ def register_user():
         conn.close()
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
 
-# --- NEW: Login Endpoint ---
-
+# --- Login Endpoint ---
 @app.route('/api/login', methods=['POST'])
 def login_user():
     """Logs in a user and returns an access token."""
-    # 1. Get data from the frontend
+    # Get data from the frontend
     data = request.get_json()
     email = data.get('email')
     password = data.get('password')
@@ -123,7 +120,7 @@ def login_user():
     if not email or not password:
         return jsonify({"error": "Email and password are required."}), 400
 
-    # 2. Find the user in the database
+    # Find the user in the database
     conn = get_db_connection()
     if not conn:
         return jsonify({"error": "Database connection failed."}), 500
@@ -135,11 +132,12 @@ def login_user():
         cur.close()
         conn.close()
 
-        # 3. Check if user exists and password is correct
-        # user[0] = id, user[1] = email, user[2] = password_hash
+        '''Check if user exists and password is correct
+           user[0] = id, user[1] = email, user[2] = password_hash'''
         if user and bcrypt.check_password_hash(user[2], password):
-            # 4. Create a JWT token (our "login pass")
-            # We store the user's ID inside the token
+            
+            ''' Create a JWT token (our "login pass")
+                We store the user's ID inside the token'''
             access_token = create_access_token(identity=user[0])
             return jsonify(access_token=access_token), 200
         else:
@@ -149,6 +147,68 @@ def login_user():
     except Exception as e:
         if conn:
             conn.close()
+        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+
+# --- Exercises Endpoints ---
+@app.route('/api/exercises', methods=['GET', 'POST'])
+@jwt_required() # This decorator locks the endpoint
+def handle_exercises():
+    # Get the ID of the logged-in user from their token
+    current_user_id = get_jwt_identity()
+
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed."}), 500
+    
+    try:
+        cur = conn.cursor()
+
+        if request.method == 'POST':
+            # --- Create a new exercise ---
+            data = request.get_json()
+            exercise_name = data.get('name')
+
+            if not exercise_name:
+                return jsonify({"error": "Exercise name is required."}), 400
+            
+            # Insert the new exercise linked to the user
+            cur.execute(
+                "INSERT INTO exercises (user_id, name) VALUES (%s, %s) RETURNING id",
+                (current_user_id, exercise_name)
+            )
+            new_exercise_id = cur.fetchone()[0]
+            conn.commit()
+            
+            cur.close()
+            conn.close()
+            return jsonify({
+                "message": "Exercise added successfully!",
+                "id": new_exercise_id,
+                "name": exercise_name
+            }), 201
+
+        if request.method == 'GET':
+            # --- Get all exercises for the logged-in user ---
+            cur.execute(
+                "SELECT id, name FROM exercises WHERE user_id = %s ORDER BY name",
+                (current_user_id,)
+            )
+            exercises = cur.fetchall()
+            
+            cur.close()
+            conn.close()
+            
+            # Convert list of tuples to list of dictionaries
+            exercise_list = []
+            for exercise in exercises:
+                exercise_list.append({"id": exercise[0], "name": exercise[1]})
+                
+            return jsonify(exercise_list), 200
+
+    except Exception as e:
+        conn.rollback()
+        cur.close()
+        conn.close()
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
     
 # --- Run the App ---

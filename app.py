@@ -1,27 +1,29 @@
 import os
 import psycopg2
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request # Import 'request' to handle incoming data
 from flask_cors import CORS
 from dotenv import load_dotenv
-
-# Load environment variables from .env file
-load_dotenv()
+from flask_bcrypt import Bcrypt # Import Bcrypt
+from flask_jwt_extended import JWTManager # Import JWTManager (we'll use it for login later)
 
 # --- App Configuration ---
+load_dotenv()
 app = Flask(__name__)
-
-"""
-Enable CORS (Cross-Origin Resource Sharing)
-In order to make requests to this Flask server.
-"""
 CORS(app)
 
 # Get the database connection string from the environment
 DATABASE_URL = os.getenv('DATABASE_URL')
 
+# --- Initialize Extensions ---
+bcrypt = Bcrypt(app) # Initialize Bcrypt for password hashing
+jwt = JWTManager(app) # Initialize JWT (we'll configure it more later)
+# We need a 'JWT_SECRET_KEY' for JWT to work. Add it to your .env file.
+# For now, we'll set a temporary one, but we MUST change it.
+app.config['JWT_SECRET_KEY'] = 'temp-secret-key-please-change-me' # This is temporary
+
 # --- Database Connection Function ---
 def get_db_connection():
-    # Establishes a connection to the database.
+    """Establishes a connection to the database."""
     try:
         conn = psycopg2.connect(DATABASE_URL)
         return conn
@@ -30,6 +32,7 @@ def get_db_connection():
         return None
 
 # --- API Endpoints (Routes) ---
+
 @app.route('/api/test')
 def test_api():
     """A simple test endpoint to see if the server is running."""
@@ -41,19 +44,11 @@ def test_db_connection():
     conn = get_db_connection()
     if conn:
         try:
-            # Create a cursor object
             cur = conn.cursor()
-            
-            # Execute a simple query to get the current time from Postgres
             cur.execute('SELECT NOW();')
-            
-            # Fetch the result
             db_time = cur.fetchone()[0]
-            
-            # Close communication
             cur.close()
             conn.close()
-            
             return jsonify({
                 "message": "Database connection successful!",
                 "database_time": db_time
@@ -63,8 +58,54 @@ def test_db_connection():
     else:
         return jsonify({"error": "Could not connect to the database."}), 500
 
+# --- NEW: Authentication Endpoints ---
+
+@app.route('/api/register', methods=['POST'])
+def register_user():
+    """Registers a new user."""
+    # 1. Get data from the frontend (React)
+    data = request.get_json()
+    email = data.get('email')
+    password = data.get('password')
+
+    if not email or not password:
+        return jsonify({"error": "Email and password are required."}), 400
+
+    # 2. Hash the password
+    # We never store the plain text password
+    password_hash = bcrypt.generate_password_hash(password).decode('utf-8')
+
+    # 3. Save the new user to the database
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed."}), 500
+    
+    try:
+        cur = conn.cursor()
+        # Use placeholders (%s) to prevent SQL injection
+        cur.execute(
+            "INSERT INTO users (email, password_hash) VALUES (%s, %s)",
+            (email, password_hash)
+        )
+        conn.commit() # Commit the transaction to save the change
+        cur.close()
+        conn.close()
+        
+        return jsonify({"message": "User registered successfully!"}), 201
+    
+    except psycopg2.IntegrityError:
+        # This error happens if the email is already taken (due to UNIQUE constraint)
+        conn.rollback() # Rollback the failed transaction
+        cur.close()
+        conn.close()
+        return jsonify({"error": "Email already exists."}), 409
+    except Exception as e:
+        conn.rollback()
+        cur.close()
+        conn.close()
+        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+
+
 # --- Run the App ---
 if __name__ == '__main__':
-    # Runs the Flask app
-    # debug=True --> restart automatically when you save changes
     app.run(debug=True, port=5000)

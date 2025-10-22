@@ -1,5 +1,6 @@
 import os
 import psycopg2
+import re
 from flask import Flask, jsonify, request # Import 'request' to handle incoming data
 from flask_cors import CORS
 from dotenv import load_dotenv
@@ -32,7 +33,6 @@ def get_db_connection():
         return None
 
 # --- API Endpoints (Routes) ---
-
 @app.route('/api/test')
 def test_api():
     """A simple test endpoint to see if the server is running."""
@@ -58,8 +58,7 @@ def test_db_connection():
     else:
         return jsonify({"error": "Could not connect to the database."}), 500
 
-# --- NEW: Authentication Endpoints ---
-
+# --- Authentication Endpoints ---
 @app.route('/api/register', methods=['POST'])
 def register_user():
     """Registers a new user."""
@@ -70,6 +69,12 @@ def register_user():
 
     if not email or not password:
         return jsonify({"error": "Email and password are required."}), 400
+
+    # --- Email Validation ---
+    # A simple regex to check basic email format
+    email_regex = r'^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-]{2,}$'
+    if not re.match(email_regex, email):
+        return jsonify({"error": "Invalid email format."}), 400
 
     # 2. Hash the password
     # We never store the plain text password

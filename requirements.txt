@@ -3,3 +3,5 @@ psycopg2-binary
 flask-cors
 python-dotenv
 gunicorn
+flask-bcrypt
+flask-jwt-extended

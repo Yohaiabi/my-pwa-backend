@@ -5,7 +5,7 @@ from flask import Flask, jsonify, request # Import 'request' to handle incoming 
 from flask_cors import CORS
 from dotenv import load_dotenv
 from flask_bcrypt import Bcrypt # Import Bcrypt
-from flask_jwt_extended import JWTManager # Import JWTManager (we'll use it for login later)
+from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity
 
 # --- App Configuration ---
 load_dotenv()
@@ -110,7 +110,47 @@ def register_user():
         conn.close()
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
 
+# --- NEW: Login Endpoint ---
 
+@app.route('/api/login', methods=['POST'])
+def login_user():
+    """Logs in a user and returns an access token."""
+    # 1. Get data from the frontend
+    data = request.get_json()
+    email = data.get('email')
+    password = data.get('password')
+
+    if not email or not password:
+        return jsonify({"error": "Email and password are required."}), 400
+
+    # 2. Find the user in the database
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed."}), 500
+
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM users WHERE email = %s", (email,))
+        user = cur.fetchone()
+        cur.close()
+        conn.close()
+
+        # 3. Check if user exists and password is correct
+        # user[0] = id, user[1] = email, user[2] = password_hash
+        if user and bcrypt.check_password_hash(user[2], password):
+            # 4. Create a JWT token (our "login pass")
+            # We store the user's ID inside the token
+            access_token = create_access_token(identity=user[0])
+            return jsonify(access_token=access_token), 200
+        else:
+            # Invalid credentials
+            return jsonify({"error": "Invalid email or password."}), 401
+
+    except Exception as e:
+        if conn:
+            conn.close()
+        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+    
 # --- Run the App ---
 if __name__ == '__main__':
     app.run(debug=True, port=5000)

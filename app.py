@@ -153,9 +153,17 @@ def login_user():
 @app.route('/api/exercises', methods=['GET', 'POST'])
 @jwt_required() # This decorator locks the endpoint
 def handle_exercises():
-    # Get the ID of the logged-in user from their token
+    # Get the ID of the logged-in user from their token (This is a string, e.g., '123')
     current_user_id = get_jwt_identity()
 
+    # Convert the user ID from string (JWT) to integer (DB/serial) 
+    try:
+        current_user_id = int(current_user_id)
+    except (TypeError, ValueError):
+        '''Even with @jwt_required, if the claim is somehow corrupted, this catches it.
+        Since the user insisted ID cannot be empty, we treat this as an authentication error.'''
+        return jsonify({"msg": "Token identity format invalid. Please log in again."}), 401 
+    
     conn = get_db_connection()
     if not conn:
         return jsonify({"error": "Database connection failed."}), 500
@@ -174,7 +182,7 @@ def handle_exercises():
             # Insert the new exercise linked to the user
             cur.execute(
                 "INSERT INTO exercises (user_id, name) VALUES (%s, %s) RETURNING id",
-                (current_user_id, exercise_name)
+                (current_user_id, exercise_name) # current_user_id is now INT
             )
             new_exercise_id = cur.fetchone()[0]
             conn.commit()
@@ -191,7 +199,7 @@ def handle_exercises():
             # --- Get all exercises for the logged-in user ---
             cur.execute(
                 "SELECT id, name FROM exercises WHERE user_id = %s ORDER BY name",
-                (current_user_id,)
+                (current_user_id,) # current_user_id is now INT
             )
             exercises = cur.fetchall()
             
@@ -209,8 +217,9 @@ def handle_exercises():
         conn.rollback()
         cur.close()
         conn.close()
+        # Error handling for server/DB failures
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
-    
+
 # --- Run the App ---
 if __name__ == '__main__':
     app.run(debug=True, port=5000)

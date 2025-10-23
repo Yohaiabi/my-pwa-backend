@@ -218,6 +218,49 @@ def handle_exercises():
         # Error handling for server/DB failures
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
 
+    # --- NEW: Delete Exercise Endpoint ---
+
+@app.route('/api/exercises/<int:exercise_id>', methods=['DELETE'])
+@jwt_required() # Protect this endpoint
+def delete_exercise(exercise_id):
+    # Get the ID of the logged-in user
+    current_user_id = get_jwt_identity()
+
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed."}), 500
+
+    try:
+        cur = conn.cursor()
+
+        # Delete the exercise ONLY if it exists AND belongs to the current user
+        cur.execute(
+            "DELETE FROM exercises WHERE id = %s AND user_id = %s",
+            (exercise_id, current_user_id)
+        )
+
+        # Check if any row was actually deleted
+        if cur.rowcount == 0:
+            conn.rollback() # Rollback if nothing was deleted
+            cur.close()
+            conn.close()
+            # Return 404 if exercise not found or doesn't belong to user
+            return jsonify({"error": "Exercise not found or you don't have permission."}), 404
+
+        conn.commit() # Commit the deletion if successful
+        cur.close()
+        conn.close()
+
+        return jsonify({"message": "Exercise deleted successfully."}), 200
+
+    except Exception as e:
+        if conn:
+            conn.rollback()
+            if cur:
+                cur.close()
+            conn.close()
+        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+
 # --- Run the App ---
 if __name__ == '__main__':
     app.run(debug=True, port=5000)

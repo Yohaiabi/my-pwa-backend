@@ -1,4 +1,3 @@
-# app.py
 import os
 import psycopg2
 import re
@@ -83,7 +82,7 @@ def register_user():
     conn = get_db_connection()
     if not conn:
         return jsonify({"error": "Database connection failed."}), 500
-    
+
     try:
         cur = conn.cursor()
         # Use placeholders (%s) to prevent SQL injection
@@ -94,9 +93,9 @@ def register_user():
         conn.commit() # Commit the transaction to save the change
         cur.close()
         conn.close()
-        
+
         return jsonify({"message": "User registered successfully!"}), 201
-    
+
     except psycopg2.IntegrityError:
         # This error happens if the email is already taken (due to UNIQUE constraint)
         conn.rollback() # Rollback the failed transaction
@@ -105,8 +104,11 @@ def register_user():
         return jsonify({"error": "Email already exists."}), 409
     except Exception as e:
         conn.rollback()
-        cur.close()
-        conn.close()
+        # Ensure cursor and connection are closed even after rollback and before error response
+        if cur:
+             cur.close()
+        if conn:
+             conn.close()
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
 
 # --- Login Endpoint ---
@@ -126,17 +128,18 @@ def login_user():
     if not conn:
         return jsonify({"error": "Database connection failed."}), 500
 
+    cur = None # Initialize cur to None
     try:
         cur = conn.cursor()
         cur.execute("SELECT * FROM users WHERE email = %s", (email,))
         user = cur.fetchone()
         cur.close()
-        conn.close()
+        conn.close() # Close connection after fetching user
 
         # Check if user exists and password is correct
         # user[0] = id, user[1] = email, user[2] = password_hash
         if user and bcrypt.check_password_hash(user[2], password):
-            
+
             # Create a JWT token ("login pass")
             access_token = create_access_token(identity=str(user[0])) # Convert ID to string and save it
             return jsonify(access_token=access_token), 200
@@ -145,6 +148,9 @@ def login_user():
             return jsonify({"error": "Invalid email or password."}), 401
 
     except Exception as e:
+        # Ensure resources are closed in case of exception
+        if cur:
+            cur.close()
         if conn:
             conn.close()
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
@@ -155,11 +161,12 @@ def login_user():
 def handle_exercises():
     # Get the ID of the logged-in user from their token (already a string)
     current_user_id = get_jwt_identity()
-        
+
     conn = get_db_connection()
     if not conn:
         return jsonify({"error": "Database connection failed."}), 500
-    
+
+    cur = None # Initialize cur to None
     try:
         cur = conn.cursor()
 
@@ -170,16 +177,15 @@ def handle_exercises():
 
             if not exercise_name:
                 return jsonify({"error": "Exercise name is required."}), 400
-            
+
             # Insert the new exercise linked to the user
-            # Pass the user ID string directly; psycopg2 handles conversion if needed for integer column.
             cur.execute(
                 "INSERT INTO exercises (user_id, name) VALUES (%s, %s) RETURNING id",
                 (current_user_id, exercise_name)
             )
             new_exercise_id = cur.fetchone()[0]
             conn.commit()
-            
+
             cur.close()
             conn.close()
             return jsonify({
@@ -190,36 +196,45 @@ def handle_exercises():
 
         if request.method == 'GET':
             # --- Get all exercises for the logged-in user ---
-            # Pass the user ID string directly
             cur.execute(
                 "SELECT id, name FROM exercises WHERE user_id = %s ORDER BY name",
-                (current_user_id,) 
+                (current_user_id,)
             )
             exercises = cur.fetchall()
-            
+
             cur.close()
             conn.close()
-            
+
             # Convert list of tuples to list of dictionaries
             exercise_list = []
             for exercise in exercises:
                 exercise_list.append({"id": exercise[0], "name": exercise[1]})
-                
+
             return jsonify(exercise_list), 200
 
+    except psycopg2.IntegrityError as e: # Catch specific IntegrityError for duplicate exercise name
+         conn.rollback()
+         cur.close()
+         conn.close()
+         # Check if the error is due to the unique constraint we added
+         if 'unique_user_exercise_name' in str(e):
+              return jsonify({"error": "An exercise with this name already exists for your account."}), 409 # 409 Conflict
+         else:
+              # Handle other potential IntegrityErrors if needed
+              return jsonify({"error": f"Database integrity error: {str(e)}"}), 500
+
     except Exception as e:
-        # Rollback in case of error during DB operation
+        # General error handling, ensure resources are closed
         if conn:
-            conn.rollback() # Ensure transaction is rolled back
+            conn.rollback()
             if cur:
-                cur.close() # Close cursor if it was opened
-            conn.close() 
-        
-        # Error handling for server/DB failures
+                cur.close()
+            conn.close()
+
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
 
-    # --- NEW: Delete Exercise Endpoint ---
 
+# --- Delete Exercise Endpoint ---
 @app.route('/api/exercises/<int:exercise_id>', methods=['DELETE'])
 @jwt_required() # Protect this endpoint
 def delete_exercise(exercise_id):
@@ -230,6 +245,7 @@ def delete_exercise(exercise_id):
     if not conn:
         return jsonify({"error": "Database connection failed."}), 500
 
+    cur = None # Initialize cur to None
     try:
         cur = conn.cursor()
 
@@ -241,7 +257,7 @@ def delete_exercise(exercise_id):
 
         # Check if any row was actually deleted
         if cur.rowcount == 0:
-            conn.rollback() # Rollback if nothing was deleted
+            conn.rollback() # Rollback (though not strictly needed for DELETE without effect)
             cur.close()
             conn.close()
             # Return 404 if exercise not found or doesn't belong to user
@@ -254,6 +270,7 @@ def delete_exercise(exercise_id):
         return jsonify({"message": "Exercise deleted successfully."}), 200
 
     except Exception as e:
+        # Ensure resources are closed in case of exception
         if conn:
             conn.rollback()
             if cur:

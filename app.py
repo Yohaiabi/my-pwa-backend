@@ -1,3 +1,4 @@
+# app.py
 import os
 import psycopg2
 import re
@@ -19,7 +20,7 @@ DATABASE_URL = os.getenv('DATABASE_URL')
 bcrypt = Bcrypt(app) # Initialize Bcrypt for password hashing
 jwt = JWTManager(app) # Initialize JWT (we'll configure it more later)
 
-# We need a 'JWT_SECRET_KEY' for JWT to work.
+# Load the JWT secret key from environment variable
 app.config['JWT_SECRET_KEY'] = os.getenv('JWT_SECRET_KEY')
 
 # --- Database Connection Function ---
@@ -62,7 +63,7 @@ def test_db_connection():
 @app.route('/api/register', methods=['POST'])
 def register_user():
     """Registers a new user."""
-    # 1. Get data from the frontend (React)
+    # Get data from the frontend (React)
     data = request.get_json()
     email = data.get('email')
     password = data.get('password')
@@ -132,13 +133,12 @@ def login_user():
         cur.close()
         conn.close()
 
-        '''Check if user exists and password is correct
-           user[0] = id, user[1] = email, user[2] = password_hash'''
+        # Check if user exists and password is correct
+        # user[0] = id, user[1] = email, user[2] = password_hash
         if user and bcrypt.check_password_hash(user[2], password):
             
-            ''' Create a JWT token (our "login pass")
-                We store the user's ID inside the token'''
-            access_token = create_access_token(identity=user[0])
+            # Create a JWT token ("login pass")
+            access_token = create_access_token(identity=str(user[0])) # Convert ID to string and save it
             return jsonify(access_token=access_token), 200
         else:
             # Invalid credentials
@@ -153,9 +153,9 @@ def login_user():
 @app.route('/api/exercises', methods=['GET', 'POST'])
 @jwt_required() # This decorator locks the endpoint
 def handle_exercises():
-    # Get the ID of the logged-in user from their token
+    # Get the ID of the logged-in user from their token (already a string)
     current_user_id = get_jwt_identity()
-
+        
     conn = get_db_connection()
     if not conn:
         return jsonify({"error": "Database connection failed."}), 500
@@ -172,6 +172,7 @@ def handle_exercises():
                 return jsonify({"error": "Exercise name is required."}), 400
             
             # Insert the new exercise linked to the user
+            # Pass the user ID string directly; psycopg2 handles conversion if needed for integer column.
             cur.execute(
                 "INSERT INTO exercises (user_id, name) VALUES (%s, %s) RETURNING id",
                 (current_user_id, exercise_name)
@@ -189,9 +190,10 @@ def handle_exercises():
 
         if request.method == 'GET':
             # --- Get all exercises for the logged-in user ---
+            # Pass the user ID string directly
             cur.execute(
                 "SELECT id, name FROM exercises WHERE user_id = %s ORDER BY name",
-                (current_user_id,)
+                (current_user_id,) 
             )
             exercises = cur.fetchall()
             
@@ -206,11 +208,16 @@ def handle_exercises():
             return jsonify(exercise_list), 200
 
     except Exception as e:
-        conn.rollback()
-        cur.close()
-        conn.close()
+        # Rollback in case of error during DB operation
+        if conn:
+            conn.rollback() # Ensure transaction is rolled back
+            if cur:
+                cur.close() # Close cursor if it was opened
+            conn.close() 
+        
+        # Error handling for server/DB failures
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
-    
+
 # --- Run the App ---
 if __name__ == '__main__':
     app.run(debug=True, port=5000)

@@ -11,6 +11,7 @@ from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity
 load_dotenv()
 app = Flask(__name__)
 CORS(app)
+app.config['JWT_ACCESS_TOKEN_EXPIRES'] = 3600 # 1 Hour token
 
 # Get the database connection string from the environment
 DATABASE_URL = os.getenv('DATABASE_URL')

@@ -19,6 +19,29 @@ DATABASE_URL = os.getenv('DATABASE_URL')
 bcrypt = Bcrypt(app) # Initialize Bcrypt for password hashing
 jwt = JWTManager(app) # Initialize JWT (we'll configure it more later)
 
+# --- JWT Error Handlers for Debugging ---
+@jwt.unauthorized_loader
+def unauthorized_callback(error_string):
+    # Log the specific reason for the 401 error
+    print(f"JWT Unauthorized Error: {error_string}")
+    # Return the standard 401 response
+    return jsonify(msg="Missing or invalid token"), 401
+
+@jwt.invalid_token_loader
+def invalid_token_callback(error_string):
+    # Log if the token format itself is bad
+    print(f"JWT Invalid Token Error: {error_string}")
+    return jsonify(msg="Invalid token format"), 422 # Standard suggests 422 for invalid token
+
+@jwt.expired_token_loader
+def expired_token_callback(jwt_header, jwt_payload):
+    # Log if the token has expired
+    print("JWT Expired Token Error")
+    return jsonify(msg="Token has expired"), 401
+
+# --- End JWT Error Handlers ---
+
+
 # Load the JWT secret key from environment variable
 app.config['JWT_SECRET_KEY'] = os.getenv('JWT_SECRET_KEY')
 
@@ -83,6 +106,7 @@ def register_user():
     if not conn:
         return jsonify({"error": "Database connection failed."}), 500
 
+    cur = None # Initialize cur
     try:
         cur = conn.cursor()
         # Use placeholders (%s) to prevent SQL injection
@@ -91,25 +115,24 @@ def register_user():
             (email, password_hash)
         )
         conn.commit() # Commit the transaction to save the change
-        cur.close()
-        conn.close()
-
-        return jsonify({"message": "User registered successfully!"}), 201
 
     except psycopg2.IntegrityError:
         # This error happens if the email is already taken (due to UNIQUE constraint)
         conn.rollback() # Rollback the failed transaction
-        cur.close()
-        conn.close()
         return jsonify({"error": "Email already exists."}), 409
     except Exception as e:
         conn.rollback()
-        # Ensure cursor and connection are closed even after rollback and before error response
+        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+    finally:
+         # Ensure resources are closed regardless of success or failure
         if cur:
              cur.close()
         if conn:
              conn.close()
-        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+
+    # Return success only if try block completed without error
+    return jsonify({"message": "User registered successfully!"}), 201
+
 
 # --- Login Endpoint ---
 @app.route('/api/login', methods=['POST'])
@@ -129,31 +152,30 @@ def login_user():
         return jsonify({"error": "Database connection failed."}), 500
 
     cur = None # Initialize cur to None
+    user = None # Initialize user
     try:
         cur = conn.cursor()
         cur.execute("SELECT * FROM users WHERE email = %s", (email,))
         user = cur.fetchone()
-        cur.close()
-        conn.close() # Close connection after fetching user
-
-        # Check if user exists and password is correct
-        # user[0] = id, user[1] = email, user[2] = password_hash
-        if user and bcrypt.check_password_hash(user[2], password):
-
-            # Create a JWT token ("login pass")
-            access_token = create_access_token(identity=str(user[0])) # Convert ID to string and save it
-            return jsonify(access_token=access_token), 200
-        else:
-            # Invalid credentials
-            return jsonify({"error": "Invalid email or password."}), 401
 
     except Exception as e:
-        # Ensure resources are closed in case of exception
+        return jsonify({"error": f"An error occurred during DB query: {str(e)}"}), 500
+    finally:
+        # Ensure resources are closed after query
         if cur:
             cur.close()
         if conn:
             conn.close()
-        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+
+    # Check if user exists and password is correct AFTER closing DB connection
+    if user and bcrypt.check_password_hash(user[2], password):
+        # Create a JWT token ("login pass")
+        access_token = create_access_token(identity=str(user[0])) # Convert ID to string and save it
+        return jsonify(access_token=access_token), 200
+    else:
+        # Invalid credentials
+        return jsonify({"error": "Invalid email or password."}), 401
+
 
 # --- Exercises Endpoints ---
 @app.route('/api/exercises', methods=['GET', 'POST'])
@@ -186,8 +208,6 @@ def handle_exercises():
             new_exercise_id = cur.fetchone()[0]
             conn.commit()
 
-            cur.close()
-            conn.close()
             return jsonify({
                 "message": "Exercise added successfully!",
                 "id": new_exercise_id,
@@ -202,9 +222,6 @@ def handle_exercises():
             )
             exercises = cur.fetchall()
 
-            cur.close()
-            conn.close()
-
             # Convert list of tuples to list of dictionaries
             exercise_list = []
             for exercise in exercises:
@@ -214,8 +231,6 @@ def handle_exercises():
 
     except psycopg2.IntegrityError as e: # Catch specific IntegrityError for duplicate exercise name
          conn.rollback()
-         cur.close()
-         conn.close()
          # Check if the error is due to the unique constraint we added
          if 'unique_user_exercise_name' in str(e):
               return jsonify({"error": "An exercise with this name already exists for your account."}), 409 # 409 Conflict
@@ -224,14 +239,15 @@ def handle_exercises():
               return jsonify({"error": f"Database integrity error: {str(e)}"}), 500
 
     except Exception as e:
-        # General error handling, ensure resources are closed
-        if conn:
-            conn.rollback()
-            if cur:
-                cur.close()
-            conn.close()
-
+        # General error handling
+        conn.rollback()
         return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+    finally:
+        # Ensure resources are closed regardless of path (GET/POST) or errors
+        if cur:
+             cur.close()
+        if conn:
+             conn.close()
 
 
 # --- Delete Exercise Endpoint ---
@@ -246,6 +262,7 @@ def delete_exercise(exercise_id):
         return jsonify({"error": "Database connection failed."}), 500
 
     cur = None # Initialize cur to None
+    deleted_count = 0 # Track if deletion happened
     try:
         cur = conn.cursor()
 
@@ -254,29 +271,29 @@ def delete_exercise(exercise_id):
             "DELETE FROM exercises WHERE id = %s AND user_id = %s",
             (exercise_id, current_user_id)
         )
+        deleted_count = cur.rowcount # Store the number of rows affected
 
-        # Check if any row was actually deleted
-        if cur.rowcount == 0:
-            conn.rollback() # Rollback (though not strictly needed for DELETE without effect)
-            cur.close()
-            conn.close()
-            # Return 404 if exercise not found or doesn't belong to user
-            return jsonify({"error": "Exercise not found or you don't have permission."}), 404
-
-        conn.commit() # Commit the deletion if successful
-        cur.close()
-        conn.close()
-
-        return jsonify({"message": "Exercise deleted successfully."}), 200
+        # Commit only if deletion was successful
+        if deleted_count > 0:
+            conn.commit()
 
     except Exception as e:
-        # Ensure resources are closed in case of exception
+        conn.rollback()
+        return jsonify({"error": f"An error occurred during deletion: {str(e)}"}), 500
+    finally:
+         # Ensure resources are closed
+        if cur:
+            cur.close()
         if conn:
-            conn.rollback()
-            if cur:
-                cur.close()
             conn.close()
-        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+
+    # Check if any row was actually deleted after closing resources
+    if deleted_count == 0:
+        # Return 404 if exercise not found or doesn't belong to user
+        return jsonify({"error": "Exercise not found or you don't have permission."}), 404
+    else:
+        return jsonify({"message": "Exercise deleted successfully."}), 200
+
 
 # --- Run the App ---
 if __name__ == '__main__':

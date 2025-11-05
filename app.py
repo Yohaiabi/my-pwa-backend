@@ -296,17 +296,12 @@ def delete_exercise(exercise_id):
         return jsonify({"message": "Exercise deleted successfully."}), 200
 
 # --- Workout Plan Endpoints ---
-@app.route('/api/workout_plans', methods=['POST'])
+# Add Workout Plan 
+@app.route('/api/workout_plans', methods=['GET', 'POST'])
 @jwt_required() # Protect this endpoint
-def create_workout_plan():
+def handle_workout_plans():
     # Get the ID of the logged-in user
     current_user_id = get_jwt_identity()
-    
-    data = request.get_json()
-    plan_name = data.get('name')
-
-    if not plan_name:
-        return jsonify({"error": "Plan name is required."}), 400
 
     conn = get_db_connection()
     if not conn:
@@ -315,20 +310,43 @@ def create_workout_plan():
     cur = None # Initialize cur to None
     try:
         cur = conn.cursor()
-        
-        # Insert the new workout plan
-        cur.execute(
-            "INSERT INTO workout_plans (user_id, name) VALUES (%s, %s) RETURNING id",
-            (current_user_id, plan_name)
-        )
-        new_plan_id = cur.fetchone()[0]
-        conn.commit()
 
-        return jsonify({
-            "message": "Workout plan created successfully!",
-            "id": new_plan_id,
-            "name": plan_name
-        }), 201
+        if request.method == 'POST':
+            # --- Create a new workout plan ---
+            data = request.get_json()
+            plan_name = data.get('name')
+
+            if not plan_name:
+                return jsonify({"error": "Plan name is required."}), 400
+
+            # Insert the new workout plan
+            cur.execute(
+                "INSERT INTO workout_plans (user_id, name) VALUES (%s, %s) RETURNING id",
+                (current_user_id, plan_name)
+            )
+            new_plan_id = cur.fetchone()[0]
+            conn.commit()
+
+            return jsonify({
+                "message": "Workout plan created successfully!",
+                "id": new_plan_id,
+                "name": plan_name
+            }), 201
+
+        if request.method == 'GET':
+            # --- Get all workout plans for the logged-in user ---
+            cur.execute(
+                "SELECT id, name FROM workout_plans WHERE user_id = %s ORDER BY created_at",
+                (current_user_id,)
+            )
+            plans = cur.fetchall()
+
+            # Convert list of tuples to list of dictionaries
+            plan_list = []
+            for plan in plans:
+                plan_list.append({"id": plan[0], "name": plan[1]})
+            
+            return jsonify(plan_list), 200
 
     except psycopg2.IntegrityError: # Catch specific IntegrityError for duplicate plan name
         conn.rollback()
@@ -346,6 +364,51 @@ def create_workout_plan():
             cur.close()
         if conn:
             conn.close()
+
+# Delete Workout Plan 
+@app.route('/api/workout_plans/<int:plan_id>', methods=['DELETE'])
+@jwt_required() # Protect this endpoint
+def delete_workout_plan(plan_id):
+    # Get the ID of the logged-in user
+    current_user_id = get_jwt_identity()
+
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed."}), 500
+
+    cur = None # Initialize cur to None
+    deleted_count = 0 # Track if deletion happened
+    try:
+        cur = conn.cursor()
+
+        '''Delete the plan ONLY if it exists AND belongs to the current user
+           Cascade delete in the DB will also remove its entries from workout_plan_exercises'''
+        cur.execute(
+            "DELETE FROM workout_plans WHERE id = %s AND user_id = %s",
+            (plan_id, current_user_id)
+        )
+        deleted_count = cur.rowcount # Store the number of rows affected
+
+        # Commit only if deletion was successful
+        if deleted_count > 0:
+            conn.commit()
+
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": f"An error occurred during deletion: {str(e)}"}), 500
+    finally:
+        # Ensure resources are closed
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
+
+    # Check if any row was actually deleted after closing resources
+    if deleted_count == 0:
+        # Return 404 if plan not found or doesn't belong to user
+        return jsonify({"error": "Plan not found or you don't have permission."}), 404
+    else:
+        return jsonify({"message": "Workout plan deleted successfully."}), 200
 
 # --- Run the App ---
 if __name__ == '__main__':

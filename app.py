@@ -295,6 +295,57 @@ def delete_exercise(exercise_id):
     else:
         return jsonify({"message": "Exercise deleted successfully."}), 200
 
+# --- Workout Plan Endpoints ---
+@app.route('/api/workout_plans', methods=['POST'])
+@jwt_required() # Protect this endpoint
+def create_workout_plan():
+    # Get the ID of the logged-in user
+    current_user_id = get_jwt_identity()
+    
+    data = request.get_json()
+    plan_name = data.get('name')
+
+    if not plan_name:
+        return jsonify({"error": "Plan name is required."}), 400
+
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed."}), 500
+
+    cur = None # Initialize cur to None
+    try:
+        cur = conn.cursor()
+        
+        # Insert the new workout plan
+        cur.execute(
+            "INSERT INTO workout_plans (user_id, name) VALUES (%s, %s) RETURNING id",
+            (current_user_id, plan_name)
+        )
+        new_plan_id = cur.fetchone()[0]
+        conn.commit()
+
+        return jsonify({
+            "message": "Workout plan created successfully!",
+            "id": new_plan_id,
+            "name": plan_name
+        }), 201
+
+    except psycopg2.IntegrityError: # Catch specific IntegrityError for duplicate plan name
+        conn.rollback()
+        # This is triggered by the UNIQUE(user_id, name) constraint
+        return jsonify({"error": "A workout plan with this name already exists."}), 409 # 409 Conflict
+    
+    except Exception as e:
+        # General error handling
+        conn.rollback()
+        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+    
+    finally:
+        # Ensure resources are closed
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
 
 # --- Run the App ---
 if __name__ == '__main__':

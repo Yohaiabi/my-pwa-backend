@@ -365,6 +365,48 @@ def handle_workout_plans():
         if conn:
             conn.close()
 
+# --- Get Single Workout Plan Details ---
+@app.route('/api/workout_plans/<int:plan_id>', methods=['GET'])
+@jwt_required() # Protect this endpoint
+def get_workout_plan_details(plan_id):
+    # Get the ID of the logged-in user
+    current_user_id = get_jwt_identity()
+
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed."}), 500
+
+    cur = None # Initialize cur to None
+    try:
+        cur = conn.cursor()
+
+        # Fetch the plan details, ensuring it belongs to the current user
+        cur.execute(
+            "SELECT id, name FROM workout_plans WHERE id = %s AND user_id = %s",
+            (plan_id, current_user_id)
+        )
+        plan = cur.fetchone()
+        
+        if not plan:
+            # If plan is None, it either doesn't exist or doesn't belong to the user
+            return jsonify({"error": "Plan not found or you don't have permission."}), 404
+
+        # Convert tuple to dictionary
+        plan_details = {"id": plan[0], "name": plan[1]}
+        
+        return jsonify(plan_details), 200
+
+    except Exception as e:
+        # General error handling
+        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+    
+    finally:
+        # Ensure resources are closed
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
+
 # Delete Workout Plan 
 @app.route('/api/workout_plans/<int:plan_id>', methods=['DELETE'])
 @jwt_required() # Protect this endpoint

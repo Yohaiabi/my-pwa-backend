@@ -452,6 +452,155 @@ def delete_workout_plan(plan_id):
     else:
         return jsonify({"message": "Workout plan deleted successfully."}), 200
 
+# --- Workout Plan Exercises (Junction) Endpoints ---
+@app.route('/api/workout_plans/<int:plan_id>/exercises', methods=['GET', 'POST'])
+@jwt_required()
+def handle_plan_exercises(plan_id):
+    # Get the ID of the logged-in user
+    current_user_id = get_jwt_identity()
+
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed."}), 500
+
+    cur = None
+    try:
+        cur = conn.cursor()
+
+        # 1. Verify the plan belongs to the user
+        cur.execute(
+            "SELECT id FROM workout_plans WHERE id = %s AND user_id = %s",
+            (plan_id, current_user_id)
+        )
+        if not cur.fetchone():
+            return jsonify({"error": "Plan not found or access denied."}), 404
+
+        # --- GET: Fetch all exercises in this plan ---
+        if request.method == 'GET':
+            # Join query to get exercise details for this plan
+            sql = """
+                SELECT e.id, e.name
+                FROM exercises e
+                JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id
+                WHERE wpe.plan_id = %s
+                ORDER BY e.name
+            """
+            cur.execute(sql, (plan_id,))
+            exercises = cur.fetchall()
+
+            exercise_list = []
+            for ex in exercises:
+                exercise_list.append({"id": ex[0], "name": ex[1]})
+            
+            return jsonify(exercise_list), 200
+
+        # --- POST: Add an exercise to this plan ---
+        if request.method == 'POST':
+            data = request.get_json()
+            exercise_name = data.get('name')
+
+            if not exercise_name:
+                return jsonify({"error": "Exercise name is required."}), 400
+
+            # Step A: Find the exercise ID if it exists, or create it if it doesn't
+            cur.execute(
+                "SELECT id FROM exercises WHERE user_id = %s AND name = %s",
+                (current_user_id, exercise_name)
+            )
+            existing_exercise = cur.fetchone()
+
+            if existing_exercise:
+                exercise_id = existing_exercise[0]
+            else:
+                # Create the exercise automatically in the library
+                cur.execute(
+                    "INSERT INTO exercises (user_id, name) VALUES (%s, %s) RETURNING id",
+                    (current_user_id, exercise_name)
+                )
+                exercise_id = cur.fetchone()[0]
+
+           # Step B: Link the exercise to the plan in the junction table
+           # Use ON CONFLICT DO NOTHING or check existence to handle duplicates nicely,
+           # but relying on DB constraints with try/except.
+            
+            cur.execute(
+                "INSERT INTO workout_plan_exercises (plan_id, exercise_id) VALUES (%s, %s)",
+                (plan_id, exercise_id)
+            )
+            conn.commit()
+
+            return jsonify({
+                "message": "Exercise added to plan successfully!",
+                "id": exercise_id,
+                "name": exercise_name
+            }), 201
+
+    except psycopg2.IntegrityError as e:
+        conn.rollback()
+        # Check for unique violation in the junction table
+        if "workout_plan_exercises_plan_id_exercise_id_key" in str(e) or "unique constraint" in str(e).lower():
+             return jsonify({"error": "This exercise is already in the plan."}), 409
+        return jsonify({"error": f"Database integrity error: {str(e)}"}), 500
+
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+    
+    finally:
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
+
+
+@app.route('/api/workout_plans/<int:plan_id>/exercises/<int:exercise_id>', methods=['DELETE'])
+@jwt_required()
+def remove_exercise_from_plan(plan_id, exercise_id):
+    # Get the ID of the logged-in user
+    current_user_id = get_jwt_identity()
+
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({"error": "Database connection failed."}), 500
+
+    cur = None
+    deleted_count = 0
+    try:
+        cur = conn.cursor()
+
+        # 1. Verify plan ownership first
+        cur.execute(
+            "SELECT id FROM workout_plans WHERE id = %s AND user_id = %s",
+            (plan_id, current_user_id)
+        )
+        if not cur.fetchone():
+             return jsonify({"error": "Plan not found or access denied."}), 404
+
+        # 2. Remove the link from the junction table
+        # This does NOT delete the exercise from the library, only from the plan.
+        cur.execute(
+            "DELETE FROM workout_plan_exercises WHERE plan_id = %s AND exercise_id = %s",
+            (plan_id, exercise_id)
+        )
+        deleted_count = cur.rowcount
+
+        if deleted_count > 0:
+            conn.commit()
+
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": f"An error occurred: {str(e)}"}), 500
+    finally:
+        if cur:
+            cur.close()
+        if conn:
+            conn.close()
+
+    if deleted_count == 0:
+        return jsonify({"error": "Exercise not found in this plan."}), 404
+    else:
+        return jsonify({"message": "Exercise removed from plan."}), 200
+    
 # --- Run the App ---
 if __name__ == '__main__':
     app.run(debug=True, port=5000)

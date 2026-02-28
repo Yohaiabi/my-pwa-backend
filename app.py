@@ -475,14 +475,13 @@ def handle_plan_exercises(plan_id):
         if not cur.fetchone():
             return jsonify({"error": "Plan not found or access denied."}), 404
 
-        # --- GET: Fetch all exercises in this plan ---
+        # --- GET: Fetch all active exercises in this plan ---
         if request.method == 'GET':
-            # Join query to get exercise details for this plan
             sql = """
                 SELECT e.id, e.name
                 FROM exercises e
                 JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id
-                WHERE wpe.plan_id = %s
+                WHERE wpe.plan_id = %s AND wpe.is_active = TRUE
                 ORDER BY e.name
             """
             cur.execute(sql, (plan_id,))
@@ -502,7 +501,7 @@ def handle_plan_exercises(plan_id):
             if not exercise_name:
                 return jsonify({"error": "Exercise name is required."}), 400
 
-            # Step A: Find the exercise ID if it exists, or create it if it doesn't
+            # Step A: Find the exercise ID if it exists in global library, or create it
             cur.execute(
                 "SELECT id FROM exercises WHERE user_id = %s AND name = %s",
                 (current_user_id, exercise_name)
@@ -512,21 +511,36 @@ def handle_plan_exercises(plan_id):
             if existing_exercise:
                 exercise_id = existing_exercise[0]
             else:
-                # Create the exercise automatically in the library
                 cur.execute(
                     "INSERT INTO exercises (user_id, name) VALUES (%s, %s) RETURNING id",
                     (current_user_id, exercise_name)
                 )
                 exercise_id = cur.fetchone()[0]
 
-           # Step B: Link the exercise to the plan in the junction table
-           # Use ON CONFLICT DO NOTHING or check existence to handle duplicates nicely,
-           # but relying on DB constraints with try/except.
-            
+            # Step B: Link the exercise or revive it if it was soft-deleted
             cur.execute(
-                "INSERT INTO workout_plan_exercises (plan_id, exercise_id) VALUES (%s, %s)",
+                "SELECT is_active FROM workout_plan_exercises WHERE plan_id = %s AND exercise_id = %s",
                 (plan_id, exercise_id)
             )
+            junction_row = cur.fetchone()
+
+            if junction_row:
+                is_active = junction_row[0]
+                if is_active:
+                    return jsonify({"error": "This exercise is already in the plan."}), 409
+                else:
+                    # Revive the soft-deleted exercise (keeps old stats/notes)
+                    cur.execute(
+                        "UPDATE workout_plan_exercises SET is_active = TRUE WHERE plan_id = %s AND exercise_id = %s",
+                        (plan_id, exercise_id)
+                    )
+            else:
+                # Insert fresh link
+                cur.execute(
+                    "INSERT INTO workout_plan_exercises (plan_id, exercise_id) VALUES (%s, %s)",
+                    (plan_id, exercise_id)
+                )
+
             conn.commit()
 
             return jsonify({
@@ -534,13 +548,6 @@ def handle_plan_exercises(plan_id):
                 "id": exercise_id,
                 "name": exercise_name
             }), 201
-
-    except psycopg2.IntegrityError as e:
-        conn.rollback()
-        # Check for unique violation in the junction table
-        if "workout_plan_exercises_plan_id_exercise_id_key" in str(e) or "unique constraint" in str(e).lower():
-             return jsonify({"error": "This exercise is already in the plan."}), 409
-        return jsonify({"error": f"Database integrity error: {str(e)}"}), 500
 
     except Exception as e:
         conn.rollback()
@@ -575,13 +582,13 @@ def handle_single_plan_exercise(plan_id, exercise_id):
         if not cur.fetchone():
              return jsonify({"error": "Plan not found or access denied."}), 404
 
-        # --- GET: Fetch specific exercise details ---
+        # --- GET: Fetch specific active exercise details ---
         if request.method == 'GET':
             sql = """
-                SELECT e.name, e.video_url, e.notes, wpe.sets, wpe.reps, wpe.weight
+                SELECT e.name, wpe.video_url, wpe.notes, wpe.sets, wpe.reps, wpe.weight
                 FROM exercises e
                 JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id
-                WHERE wpe.plan_id = %s AND wpe.exercise_id = %s AND e.user_id = %s
+                WHERE wpe.plan_id = %s AND wpe.exercise_id = %s AND e.user_id = %s AND wpe.is_active = TRUE
             """
             cur.execute(sql, (plan_id, exercise_id, current_user_id))
             row = cur.fetchone()
@@ -598,7 +605,7 @@ def handle_single_plan_exercise(plan_id, exercise_id):
                 "weight": float(row[5]) if row[5] is not None else 0
             }), 200
 
-        # --- PUT: Update specific exercise details ---
+        # --- PUT: Update specific exercise details (only in junction table) ---
         elif request.method == 'PUT':
             data = request.get_json()
             video_url = data.get('video_url', '')
@@ -607,26 +614,20 @@ def handle_single_plan_exercise(plan_id, exercise_id):
             reps = data.get('reps', 0)
             weight = data.get('weight', 0)
 
-            # Update global exercise info (video, notes)
+            # Update specific plan info (sets, reps, weight, video_url, notes)
             cur.execute(
-                "UPDATE exercises SET video_url = %s, notes = %s WHERE id = %s AND user_id = %s",
-                (video_url, notes, exercise_id, current_user_id)
-            )
-
-            # Update specific plan info (sets, reps, weight)
-            cur.execute(
-                "UPDATE workout_plan_exercises SET sets = %s, reps = %s, weight = %s WHERE plan_id = %s AND exercise_id = %s",
-                (sets, reps, weight, plan_id, exercise_id)
+                "UPDATE workout_plan_exercises SET sets = %s, reps = %s, weight = %s, video_url = %s, notes = %s WHERE plan_id = %s AND exercise_id = %s",
+                (sets, reps, weight, video_url, notes, plan_id, exercise_id)
             )
 
             conn.commit()
             return jsonify({"message": "Exercise details updated successfully."}), 200
 
-        # --- DELETE: Remove exercise from plan ---
+        # --- DELETE: Soft delete exercise from plan ---
         elif request.method == 'DELETE':
-            # This does NOT delete the exercise from the library, only from the plan.
+            # This does NOT delete the row, it just hides it by setting is_active to FALSE
             cur.execute(
-                "DELETE FROM workout_plan_exercises WHERE plan_id = %s AND exercise_id = %s",
+                "UPDATE workout_plan_exercises SET is_active = FALSE WHERE plan_id = %s AND exercise_id = %s",
                 (plan_id, exercise_id)
             )
             deleted_count = cur.rowcount

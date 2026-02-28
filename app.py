@@ -552,10 +552,10 @@ def handle_plan_exercises(plan_id):
         if conn:
             conn.close()
 
-
-@app.route('/api/workout_plans/<int:plan_id>/exercises/<int:exercise_id>', methods=['DELETE'])
+# --- Single Exercise Details inside a Plan (GET, PUT, DELETE) ---
+@app.route('/api/workout_plans/<int:plan_id>/exercises/<int:exercise_id>', methods=['GET', 'PUT', 'DELETE'])
 @jwt_required()
-def remove_exercise_from_plan(plan_id, exercise_id):
+def handle_single_plan_exercise(plan_id, exercise_id):
     # Get the ID of the logged-in user
     current_user_id = get_jwt_identity()
 
@@ -564,7 +564,6 @@ def remove_exercise_from_plan(plan_id, exercise_id):
         return jsonify({"error": "Database connection failed."}), 500
 
     cur = None
-    deleted_count = 0
     try:
         cur = conn.cursor()
 
@@ -576,16 +575,67 @@ def remove_exercise_from_plan(plan_id, exercise_id):
         if not cur.fetchone():
              return jsonify({"error": "Plan not found or access denied."}), 404
 
-        # 2. Remove the link from the junction table
-        # This does NOT delete the exercise from the library, only from the plan.
-        cur.execute(
-            "DELETE FROM workout_plan_exercises WHERE plan_id = %s AND exercise_id = %s",
-            (plan_id, exercise_id)
-        )
-        deleted_count = cur.rowcount
+        # --- GET: Fetch specific exercise details ---
+        if request.method == 'GET':
+            sql = """
+                SELECT e.name, e.video_url, e.notes, wpe.sets, wpe.reps, wpe.weight
+                FROM exercises e
+                JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id
+                WHERE wpe.plan_id = %s AND wpe.exercise_id = %s AND e.user_id = %s
+            """
+            cur.execute(sql, (plan_id, exercise_id, current_user_id))
+            row = cur.fetchone()
 
-        if deleted_count > 0:
+            if not row:
+                return jsonify({"error": "Exercise not found in this plan."}), 404
+
+            return jsonify({
+                "name": row[0],
+                "video_url": row[1] or "",
+                "notes": row[2] or "",
+                "sets": row[3] or 0,
+                "reps": row[4] or 0,
+                "weight": float(row[5]) if row[5] is not None else 0
+            }), 200
+
+        # --- PUT: Update specific exercise details ---
+        elif request.method == 'PUT':
+            data = request.get_json()
+            video_url = data.get('video_url', '')
+            notes = data.get('notes', '')
+            sets = data.get('sets', 0)
+            reps = data.get('reps', 0)
+            weight = data.get('weight', 0)
+
+            # Update global exercise info (video, notes)
+            cur.execute(
+                "UPDATE exercises SET video_url = %s, notes = %s WHERE id = %s AND user_id = %s",
+                (video_url, notes, exercise_id, current_user_id)
+            )
+
+            # Update specific plan info (sets, reps, weight)
+            cur.execute(
+                "UPDATE workout_plan_exercises SET sets = %s, reps = %s, weight = %s WHERE plan_id = %s AND exercise_id = %s",
+                (sets, reps, weight, plan_id, exercise_id)
+            )
+
             conn.commit()
+            return jsonify({"message": "Exercise details updated successfully."}), 200
+
+        # --- DELETE: Remove exercise from plan ---
+        elif request.method == 'DELETE':
+            # This does NOT delete the exercise from the library, only from the plan.
+            cur.execute(
+                "DELETE FROM workout_plan_exercises WHERE plan_id = %s AND exercise_id = %s",
+                (plan_id, exercise_id)
+            )
+            deleted_count = cur.rowcount
+
+            if deleted_count > 0:
+                conn.commit()
+                return jsonify({"message": "Exercise removed from plan."}), 200
+            else:
+                return jsonify({"error": "Exercise not found in this plan."}), 404
 
     except Exception as e:
         conn.rollback()
@@ -595,11 +645,6 @@ def remove_exercise_from_plan(plan_id, exercise_id):
             cur.close()
         if conn:
             conn.close()
-
-    if deleted_count == 0:
-        return jsonify({"error": "Exercise not found in this plan."}), 404
-    else:
-        return jsonify({"message": "Exercise removed from plan."}), 200
     
 # --- Run the App ---
 if __name__ == '__main__':

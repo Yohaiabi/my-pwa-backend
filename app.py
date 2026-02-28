@@ -112,7 +112,7 @@ def single_workout_plan(plan_id):
         cur.close()
         conn.close()
 
-# --- Exercise Endpoints (Within Plans) ---
+# --- Workout Plan Exercises (Junction) Endpoints ---
 @app.route('/api/workout_plans/<int:plan_id>/exercises', methods=['GET', 'POST', 'DELETE'])
 @jwt_required()
 def handle_plan_exercises(plan_id):
@@ -120,7 +120,6 @@ def handle_plan_exercises(plan_id):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
-        # Verify ownership
         cur.execute("SELECT id FROM workout_plans WHERE id = %s AND user_id = %s", (plan_id, user_id))
         if not cur.fetchone(): return jsonify({"error": "Access denied"}), 404
 
@@ -131,28 +130,37 @@ def handle_plan_exercises(plan_id):
 
         if request.method == 'POST':
             name = request.get_json().get('name')
-            
-            # --- Added validation: Check if name is missing or empty ---
             if not name or not name.strip():
                 return jsonify({"error": "Exercise name is required."}), 400
 
             cur.execute("SELECT id FROM exercises WHERE user_id = %s AND name = %s", (user_id, name))
             ex = cur.fetchone()
             ex_id = ex[0] if ex else None
+            
             if not ex_id:
                 cur.execute("INSERT INTO exercises (user_id, name) VALUES (%s, %s) RETURNING id", (user_id, name))
                 ex_id = cur.fetchone()[0]
             
             cur.execute("SELECT is_active FROM workout_plan_exercises WHERE plan_id = %s AND exercise_id = %s", (plan_id, ex_id))
-            exists = cur.fetchone()
-            if exists:
-                cur.execute("UPDATE workout_plan_exercises SET is_active = TRUE WHERE plan_id = %s AND exercise_id = %s", (plan_id, ex_id))
+            row = cur.fetchone()
+
+            if row:
+                is_active = row[0]
+                if is_active:
+                    # --- Return 409 if already in plan to prevent UI duplicates ---
+                    return jsonify({"error": "This exercise is already in the plan."}), 409
+                else:
+                    # Revive soft-deleted exercise
+                    cur.execute("UPDATE workout_plan_exercises SET is_active = TRUE WHERE plan_id = %s AND exercise_id = %s", (plan_id, ex_id))
             else:
                 cur.execute("INSERT INTO workout_plan_exercises (plan_id, exercise_id) VALUES (%s, %s)", (plan_id, ex_id))
+            
             conn.commit()
-            return jsonify({"id": ex_id, "name": name}), 201
 
-        # Soft delete ALL exercises from this plan
+            # Fetch record for UI sync
+            cur.execute("SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight FROM exercises e JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id WHERE wpe.plan_id = %s AND wpe.exercise_id = %s", (plan_id, ex_id))
+            row = cur.fetchone()
+            return jsonify({"id": row[0], "name": row[1], "sets": row[2] or 0, "reps": row[3] or 0, "weight": float(row[4]) if row[4] else 0}), 201
         if request.method == 'DELETE':
             cur.execute("UPDATE workout_plan_exercises SET is_active = FALSE WHERE plan_id = %s", (plan_id,))
             conn.commit()

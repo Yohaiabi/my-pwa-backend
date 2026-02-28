@@ -478,7 +478,7 @@ def handle_plan_exercises(plan_id):
         # --- GET: Fetch all active exercises in this plan ---
         if request.method == 'GET':
             sql = """
-                SELECT e.id, e.name
+                SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight
                 FROM exercises e
                 JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id
                 WHERE wpe.plan_id = %s AND wpe.is_active = TRUE
@@ -489,7 +489,13 @@ def handle_plan_exercises(plan_id):
 
             exercise_list = []
             for ex in exercises:
-                exercise_list.append({"id": ex[0], "name": ex[1]})
+                exercise_list.append({
+                    "id": ex[0], 
+                    "name": ex[1],
+                    "sets": ex[2] or 0,
+                    "reps": ex[3] or 0,
+                    "weight": float(ex[4]) if ex[4] is not None else 0
+                })
             
             return jsonify(exercise_list), 200
 

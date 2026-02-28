@@ -131,6 +131,11 @@ def handle_plan_exercises(plan_id):
 
         if request.method == 'POST':
             name = request.get_json().get('name')
+            
+            # --- Added validation: Check if name is missing or empty ---
+            if not name or not name.strip():
+                return jsonify({"error": "Exercise name is required."}), 400
+
             cur.execute("SELECT id FROM exercises WHERE user_id = %s AND name = %s", (user_id, name))
             ex = cur.fetchone()
             ex_id = ex[0] if ex else None
@@ -147,7 +152,7 @@ def handle_plan_exercises(plan_id):
             conn.commit()
             return jsonify({"id": ex_id, "name": name}), 201
 
-        # NEW: Soft delete ALL exercises from this plan
+        # Soft delete ALL exercises from this plan
         if request.method == 'DELETE':
             cur.execute("UPDATE workout_plan_exercises SET is_active = FALSE WHERE plan_id = %s", (plan_id,))
             conn.commit()

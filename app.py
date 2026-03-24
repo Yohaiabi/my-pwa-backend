@@ -11,12 +11,14 @@ from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity
 load_dotenv()
 app = Flask(__name__)
 CORS(app)
+
+# Set JWT config before initializing JWTManager
+app.config['JWT_SECRET_KEY'] = os.getenv('JWT_SECRET_KEY')
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = 3600
 
 DATABASE_URL = os.getenv('DATABASE_URL')
 bcrypt = Bcrypt(app)
 jwt = JWTManager(app)
-app.config['JWT_SECRET_KEY'] = os.getenv('JWT_SECRET_KEY')
 
 def get_db_connection():
     try:
@@ -26,15 +28,17 @@ def get_db_connection():
         print(f"Error connecting to database: {e}")
         return None
 
-# --- Authentication & Test Endpoints (Keep as is) ---
+# --- Authentication & Test Endpoints ---
 @app.route('/api/test')
-def test_api(): return jsonify({"message": "Hello from Flask Backend!"})
+def test_api(): 
+    return jsonify({"message": "Hello from Flask Backend!"})
 
 @app.route('/api/register', methods=['POST'])
 def register_user():
     data = request.get_json()
     email, password = data.get('email'), data.get('password')
-    if not email or not password: return jsonify({"error": "Required fields missing"}), 400
+    if not email or not password: 
+        return jsonify({"error": "Required fields missing"}), 400
     password_hash = bcrypt.generate_password_hash(password).decode('utf-8')
     conn = get_db_connection()
     cur = conn.cursor()
@@ -42,7 +46,8 @@ def register_user():
         cur.execute("INSERT INTO users (email, password_hash) VALUES (%s, %s)", (email, password_hash))
         conn.commit()
         return jsonify({"message": "User registered"}), 201
-    except psycopg2.IntegrityError: return jsonify({"error": "Email exists"}), 409
+    except psycopg2.IntegrityError: 
+        return jsonify({"error": "Email exists"}), 409
     finally:
         cur.close()
         conn.close()
@@ -82,7 +87,6 @@ def handle_workout_plans():
             plans = [{"id": r[0], "name": r[1]} for r in cur.fetchall()]
             return jsonify(plans), 200
 
-        # NEW: Delete ALL plans for this user
         if request.method == 'DELETE':
             cur.execute("DELETE FROM workout_plans WHERE user_id = %s", (current_user_id,))
             conn.commit()
@@ -121,10 +125,18 @@ def handle_plan_exercises(plan_id):
     cur = conn.cursor()
     try:
         cur.execute("SELECT id FROM workout_plans WHERE id = %s AND user_id = %s", (plan_id, user_id))
-        if not cur.fetchone(): return jsonify({"error": "Access denied"}), 404
+        if not cur.fetchone(): 
+            return jsonify({"error": "Access denied"}), 404
 
         if request.method == 'GET':
-            sql = "SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight FROM exercises e JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id WHERE wpe.plan_id = %s AND wpe.is_active = TRUE ORDER BY e.name"
+            # Fetch exercises ordered by order_index
+            sql = """
+                SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight 
+                FROM exercises e 
+                JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id 
+                WHERE wpe.plan_id = %s AND wpe.is_active = TRUE 
+                ORDER BY wpe.order_index ASC, e.name ASC
+            """
             cur.execute(sql, (plan_id,))
             return jsonify([{"id":r[0],"name":r[1],"sets":r[2],"reps":r[3],"weight":float(r[4]) if r[4] else 0} for r in cur.fetchall()]), 200
 
@@ -147,7 +159,6 @@ def handle_plan_exercises(plan_id):
             if row:
                 is_active = row[0]
                 if is_active:
-                    # --- Return 409 if already in plan to prevent UI duplicates ---
                     return jsonify({"error": "This exercise is already in the plan."}), 409
                 else:
                     # Revive soft-deleted exercise
@@ -161,6 +172,7 @@ def handle_plan_exercises(plan_id):
             cur.execute("SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight FROM exercises e JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id WHERE wpe.plan_id = %s AND wpe.exercise_id = %s", (plan_id, ex_id))
             row = cur.fetchone()
             return jsonify({"id": row[0], "name": row[1], "sets": row[2] or 0, "reps": row[3] or 0, "weight": float(row[4]) if row[4] else 0}), 201
+
         if request.method == 'DELETE':
             cur.execute("UPDATE workout_plan_exercises SET is_active = FALSE WHERE plan_id = %s", (plan_id,))
             conn.commit()
@@ -170,7 +182,36 @@ def handle_plan_exercises(plan_id):
         cur.close()
         conn.close()
 
-# --- Single Exercise Operations (Keep existing Logic) ---
+# --- Reorder Exercises Endpoint ---
+@app.route('/api/workout_plans/<int:plan_id>/exercises/reorder', methods=['PUT'])
+@jwt_required()
+def reorder_exercises(plan_id):
+    user_id = get_jwt_identity()
+    data = request.get_json()
+    exercise_ids = data.get('exercise_ids', [])
+    
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        # Verify ownership
+        cur.execute("SELECT id FROM workout_plans WHERE id = %s AND user_id = %s", (plan_id, user_id))
+        if not cur.fetchone(): 
+            return jsonify({"error": "Access denied"}), 404
+
+        # Update order_index for each exercise
+        for index, ex_id in enumerate(exercise_ids):
+            cur.execute(
+                "UPDATE workout_plan_exercises SET order_index = %s WHERE plan_id = %s AND exercise_id = %s",
+                (index, plan_id, ex_id)
+            )
+        
+        conn.commit()
+        return jsonify({"message": "Order updated"}), 200
+    finally:
+        cur.close()
+        conn.close()
+
+# --- Single Exercise Operations ---
 @app.route('/api/workout_plans/<int:plan_id>/exercises/<int:exercise_id>', methods=['GET', 'PUT', 'DELETE'])
 @jwt_required()
 def handle_single_exercise(plan_id, exercise_id):
@@ -200,4 +241,6 @@ def handle_single_exercise(plan_id, exercise_id):
     
 # --- Run the App ---
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    # Use PORT from env or default to 5000
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=True)

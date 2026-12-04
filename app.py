@@ -33,6 +33,25 @@ def get_db_connection():
 def test_api(): 
     return jsonify({"message": "Hello from Flask Backend!"})
 
+@app.route('/api/health')
+def health():
+    """Liveness + DB check. Point Render's health check and any keep-alive ping here:
+    a 200 means both the web process and the database answered."""
+    conn = get_db_connection()
+    if conn is None:
+        return jsonify({"status": "error", "db": "unreachable"}), 503
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT 1")
+        cur.fetchone()
+        cur.close()
+        return jsonify({"status": "ok", "db": "ok"}), 200
+    except Exception as e:
+        print(f"Health check DB query failed: {e}")
+        return jsonify({"status": "error", "db": "query_failed"}), 503
+    finally:
+        conn.close()
+
 @app.route('/api/register', methods=['POST'])
 def register_user():
     data = request.get_json()

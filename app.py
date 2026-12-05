@@ -1,7 +1,8 @@
+import logging
 import os
 import psycopg2
-import re
 from flask import Flask, jsonify, request
+from werkzeug.exceptions import HTTPException
 from flask_cors import CORS
 from dotenv import load_dotenv
 from flask_bcrypt import Bcrypt
@@ -24,6 +25,9 @@ if not DATABASE_URL:
 DEFAULT_CORS_ORIGINS = "https://my-pwa-frontend.vercel.app,http://localhost:5173"
 CORS_ORIGINS = [o.strip() for o in os.getenv('CORS_ORIGINS', DEFAULT_CORS_ORIGINS).split(',') if o.strip()]
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("liftlog")
+
 app = Flask(__name__)
 CORS(app, origins=CORS_ORIGINS)
 
@@ -34,12 +38,31 @@ bcrypt = Bcrypt(app)
 jwt = JWTManager(app)
 
 def get_db_connection():
-    try:
-        conn = psycopg2.connect(DATABASE_URL)
-        return conn
-    except Exception as e:
-        print(f"Error connecting to database: {e}")
-        return None
+    """Open a connection. Raises on failure so the global error handler
+    returns a clean 503 instead of an AttributeError from conn.cursor()."""
+    return psycopg2.connect(DATABASE_URL, connect_timeout=10)
+
+def get_body():
+    """Request JSON as a dict. Never raises or returns None for a missing,
+    malformed or non-object body, so handlers can call .get() safely."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+# --- Error handling ---
+@app.errorhandler(HTTPException)
+def handle_http_error(e):
+    # Keep Flask's semantics (404, 405, ...) but answer in JSON like every other route.
+    return jsonify({"error": e.description}), e.code
+
+@app.errorhandler(psycopg2.OperationalError)
+def handle_db_unavailable(e):
+    log.error("Database unavailable: %s", e)
+    return jsonify({"error": "Database unavailable"}), 503
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(e):
+    log.exception("Unhandled error on %s %s", request.method, request.path)
+    return jsonify({"error": "Internal server error"}), 500
 
 # --- Authentication & Test Endpoints ---
 @app.route('/api/test')
@@ -50,8 +73,10 @@ def test_api():
 def health():
     """Liveness + DB check. Point Render's health check and any keep-alive ping here:
     a 200 means both the web process and the database answered."""
-    conn = get_db_connection()
-    if conn is None:
+    try:
+        conn = get_db_connection()
+    except Exception as e:
+        log.error("Health check: database unreachable: %s", e)
         return jsonify({"status": "error", "db": "unreachable"}), 503
     try:
         cur = conn.cursor()
@@ -60,14 +85,14 @@ def health():
         cur.close()
         return jsonify({"status": "ok", "db": "ok"}), 200
     except Exception as e:
-        print(f"Health check DB query failed: {e}")
+        log.error("Health check: query failed: %s", e)
         return jsonify({"status": "error", "db": "query_failed"}), 503
     finally:
         conn.close()
 
 @app.route('/api/register', methods=['POST'])
 def register_user():
-    data = request.get_json()
+    data = get_body()
     email, password = data.get('email'), data.get('password')
     if not email or not password: 
         return jsonify({"error": "Required fields missing"}), 400
@@ -86,14 +111,18 @@ def register_user():
 
 @app.route('/api/login', methods=['POST'])
 def login_user():
-    data = request.get_json()
+    data = get_body()
     email, password = data.get('email'), data.get('password')
+    if not email or not password:
+        return jsonify({"error": "Required fields missing"}), 400
     conn = get_db_connection()
     cur = conn.cursor()
-    cur.execute("SELECT * FROM users WHERE email = %s", (email,))
-    user = cur.fetchone()
-    cur.close()
-    conn.close()
+    try:
+        cur.execute("SELECT * FROM users WHERE email = %s", (email,))
+        user = cur.fetchone()
+    finally:
+        cur.close()
+        conn.close()
     if user and bcrypt.check_password_hash(user[2], password):
         return jsonify(access_token=create_access_token(identity=str(user[0]))), 200
     return jsonify({"error": "Invalid credentials"}), 401
@@ -108,7 +137,7 @@ def handle_workout_plans():
     
     try:
         if request.method == 'POST':
-            plan_name = request.get_json().get('name')
+            plan_name = get_body().get('name')
             cur.execute("INSERT INTO workout_plans (user_id, name) VALUES (%s, %s) RETURNING id", (current_user_id, plan_name))
             new_id = cur.fetchone()[0]
             conn.commit()
@@ -173,7 +202,7 @@ def handle_plan_exercises(plan_id):
             return jsonify([{"id":r[0],"name":r[1],"sets":r[2],"reps":r[3],"weight":float(r[4]) if r[4] else 0} for r in cur.fetchall()]), 200
 
         if request.method == 'POST':
-            name = request.get_json().get('name')
+            name = get_body().get('name')
             if not name or not name.strip():
                 return jsonify({"error": "Exercise name is required."}), 400
 
@@ -219,8 +248,7 @@ def handle_plan_exercises(plan_id):
 @jwt_required()
 def reorder_exercises(plan_id):
     user_id = get_jwt_identity()
-    data = request.get_json()
-    exercise_ids = data.get('exercise_ids', [])
+    exercise_ids = get_body().get('exercise_ids', [])
     
     conn = get_db_connection()
     cur = conn.cursor()
@@ -264,7 +292,7 @@ def handle_single_exercise(plan_id, exercise_id):
             return jsonify({"name":r[0],"video_url":r[1] or "","notes":r[2] or "","sets":r[3],"reps":r[4],"weight":float(r[5]) if r[5] else 0}) if r else (jsonify({"error":"Not found"}), 404)
         
         if request.method == 'PUT':
-            d = request.get_json()
+            d = get_body()
             cur.execute("UPDATE workout_plan_exercises SET sets=%s, reps=%s, weight=%s, video_url=%s, notes=%s WHERE plan_id=%s AND exercise_id=%s", (d.get('sets'), d.get('reps'), d.get('weight'), d.get('video_url'), d.get('notes'), plan_id, exercise_id))
             conn.commit()
             return jsonify({"message": "Updated"}), 200

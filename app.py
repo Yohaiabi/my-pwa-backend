@@ -238,6 +238,12 @@ def handle_single_exercise(plan_id, exercise_id):
     conn = get_db_connection()
     cur = conn.cursor()
     try:
+        # Ownership check: the plan must belong to the caller, otherwise PUT/DELETE
+        # could modify another user's plan by guessing sequential IDs.
+        cur.execute("SELECT id FROM workout_plans WHERE id = %s AND user_id = %s", (plan_id, user_id))
+        if not cur.fetchone():
+            return jsonify({"error": "Access denied"}), 404
+
         if request.method == 'GET':
             sql = "SELECT e.name, wpe.video_url, wpe.notes, wpe.sets, wpe.reps, wpe.weight FROM exercises e JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id WHERE wpe.plan_id = %s AND wpe.exercise_id = %s AND e.user_id = %s AND wpe.is_active = TRUE"
             cur.execute(sql, (plan_id, exercise_id, user_id))

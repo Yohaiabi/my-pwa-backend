@@ -9,6 +9,8 @@ from flask_bcrypt import Bcrypt
 from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity, jwt_required
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from google.oauth2 import id_token as google_id_token
+from google.auth.transport import requests as google_requests
 from werkzeug.middleware.proxy_fix import ProxyFix
 from validators import (
     ValidationError, validate_email, validate_password, validate_name,
@@ -32,6 +34,12 @@ if not DATABASE_URL:
 # CORS_ORIGINS env var (e.g. to add a Vercel preview deployment).
 DEFAULT_CORS_ORIGINS = "https://my-pwa-frontend.vercel.app,http://localhost:5173"
 CORS_ORIGINS = [o.strip() for o in os.getenv('CORS_ORIGINS', DEFAULT_CORS_ORIGINS).split(',') if o.strip()]
+
+# Google sign-in is optional: without a client id the endpoint answers 503 and
+# the frontend hides the button. The value is the OAuth "Web application"
+# client id from Google Cloud Console (no secret is needed: the frontend gets
+# an ID token from Google and the server only verifies its signature/audience).
+GOOGLE_CLIENT_ID = os.getenv('GOOGLE_CLIENT_ID')
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("liftlog")
@@ -176,9 +184,52 @@ def login_user():
     finally:
         cur.close()
         conn.close()
+    if user and user[2] is None:
+        return jsonify({"error": "This account signs in with Google."}), 401
     if user and bcrypt.check_password_hash(user[2], password):
         return jsonify(access_token=create_access_token(identity=str(user[0]))), 200
     return jsonify({"error": "Invalid credentials"}), 401
+
+@app.route('/api/auth/google', methods=['POST'])
+@limiter.limit("10 per minute")
+def google_login():
+    """Exchange a Google ID token (from the Sign in with Google button) for our JWT.
+
+    Matches an existing account by Google id, else links an email/password
+    account with the same (Google-verified) address, else creates one."""
+    if not GOOGLE_CLIENT_ID:
+        return jsonify({"error": "Google sign-in is not configured on the server."}), 503
+    credential = get_body().get('credential')
+    if not isinstance(credential, str) or not credential:
+        return jsonify({"error": "Missing Google credential"}), 400
+    try:
+        info = google_id_token.verify_oauth2_token(credential, google_requests.Request(), GOOGLE_CLIENT_ID)
+    except ValueError:
+        return jsonify({"error": "Invalid Google credential"}), 401
+    email = info.get('email')
+    if not info.get('email_verified') or not isinstance(email, str) or not email:
+        return jsonify({"error": "Google account has no verified email"}), 401
+    sub, email = info['sub'], email.strip().lower()
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT id FROM users WHERE google_sub = %s", (sub,))
+        row = cur.fetchone()
+        if not row:
+            cur.execute("UPDATE users SET google_sub = %s WHERE LOWER(email) = %s AND google_sub IS NULL RETURNING id", (sub, email))
+            row = cur.fetchone()
+        if not row:
+            try:
+                cur.execute("INSERT INTO users (email, google_sub) VALUES (%s, %s) RETURNING id", (email, sub))
+            except psycopg2.IntegrityError:
+                conn.rollback()
+                return jsonify({"error": "This email is already linked to a different Google account."}), 409
+            row = cur.fetchone()
+        conn.commit()
+    finally:
+        cur.close()
+        conn.close()
+    return jsonify(access_token=create_access_token(identity=str(row[0]))), 200
 
 # --- Workout Plan Endpoints ---
 @app.route('/api/workout_plans', methods=['GET', 'POST', 'DELETE'])

@@ -9,7 +9,8 @@
 CREATE TABLE IF NOT EXISTS users (
     id            SERIAL PRIMARY KEY,
     email         VARCHAR(255) NOT NULL UNIQUE,   -- stored lowercased by the API
-    password_hash TEXT NOT NULL,                  -- bcrypt
+    password_hash TEXT,                           -- bcrypt; NULL for Google-only accounts
+    google_sub    VARCHAR(255) UNIQUE,            -- Google account id (ID token "sub")
     created_at    TIMESTAMPTZ DEFAULT now()
 );
 

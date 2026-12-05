@@ -13,12 +13,12 @@ EMAIL_RE = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-]{2,}$")
 EMAIL_MAX_LEN = 254
 PASSWORD_MIN_LEN = 8
 PASSWORD_MAX_LEN = 72          # bcrypt silently ignores bytes past 72
-NAME_MAX_LEN = 100
+NAME_MAX_LEN = 100             # columns are VARCHAR(255); 100 keeps the UI sane
 NOTES_MAX_LEN = 2000
-URL_MAX_LEN = 2048
+URL_MAX_LEN = 500              # video_url VARCHAR(500)
 SETS_MAX = 100
 REPS_MAX = 1000
-WEIGHT_MAX = 2000.0            # kg; generous upper bound, mainly rejects junk
+WEIGHT_MAX = 999.99            # kg; weight is NUMERIC(5,2)
 
 
 class ValidationError(ValueError):

@@ -55,7 +55,8 @@ limiter = Limiter(
 
 # Set JWT config before initializing JWTManager
 app.config['JWT_SECRET_KEY'] = JWT_SECRET_KEY
-app.config['JWT_ACCESS_TOKEN_EXPIRES'] = 3600
+# 7 days: a personal app on one phone; re-login every hour was the top complaint.
+app.config['JWT_ACCESS_TOKEN_EXPIRES'] = 7 * 24 * 3600
 bcrypt = Bcrypt(app)
 jwt = JWTManager(app)
 
@@ -77,6 +78,11 @@ def get_db_connection():
     """Open a connection. Raises on failure so the global error handler
     returns a clean 503 instead of an AttributeError from conn.cursor()."""
     return psycopg2.connect(DATABASE_URL, connect_timeout=10)
+
+def next_order_index(cur, plan_id):
+    """Position for a newly added (or revived) exercise: after the last active one."""
+    cur.execute("SELECT COALESCE(MAX(order_index), -1) + 1 FROM workout_plan_exercises WHERE plan_id = %s AND is_active = TRUE", (plan_id,))
+    return cur.fetchone()[0]
 
 def get_body():
     """Request JSON as a dict. Never raises or returns None for a missing,
@@ -182,7 +188,11 @@ def handle_workout_plans():
     try:
         if request.method == 'POST':
             plan_name = validate_name(get_body().get('name'), "Plan name")
-            cur.execute("INSERT INTO workout_plans (user_id, name) VALUES (%s, %s) RETURNING id", (current_user_id, plan_name))
+            try:
+                cur.execute("INSERT INTO workout_plans (user_id, name) VALUES (%s, %s) RETURNING id", (current_user_id, plan_name))
+            except psycopg2.IntegrityError:
+                conn.rollback()
+                return jsonify({"error": "You already have a plan with this name."}), 409
             new_id = cur.fetchone()[0]
             conn.commit()
             return jsonify({"id": new_id, "name": plan_name}), 201
@@ -239,8 +249,8 @@ def handle_plan_exercises(plan_id):
                 SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight 
                 FROM exercises e 
                 JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id 
-                WHERE wpe.plan_id = %s AND wpe.is_active = TRUE 
-                ORDER BY wpe.order_index ASC, e.name ASC
+                WHERE wpe.plan_id = %s AND wpe.is_active = TRUE
+                ORDER BY wpe.order_index ASC, wpe.added_at ASC, wpe.id ASC
             """
             cur.execute(sql, (plan_id,))
             return jsonify([{"id":r[0],"name":r[1],"sets":r[2],"reps":r[3],"weight":float(r[4]) if r[4] else 0} for r in cur.fetchall()]), 200
@@ -264,10 +274,16 @@ def handle_plan_exercises(plan_id):
                 if is_active:
                     return jsonify({"error": "This exercise is already in the plan."}), 409
                 else:
-                    # Revive soft-deleted exercise
-                    cur.execute("UPDATE workout_plan_exercises SET is_active = TRUE WHERE plan_id = %s AND exercise_id = %s", (plan_id, ex_id))
+                    # Revive soft-deleted exercise: keeps its sets/reps/weight/notes
+                    # (a feature: "remembered history"), but goes to the end of the list.
+                    cur.execute(
+                        "UPDATE workout_plan_exercises SET is_active = TRUE, added_at = now(), order_index = %s "
+                        "WHERE plan_id = %s AND exercise_id = %s",
+                        (next_order_index(cur, plan_id), plan_id, ex_id))
             else:
-                cur.execute("INSERT INTO workout_plan_exercises (plan_id, exercise_id) VALUES (%s, %s)", (plan_id, ex_id))
+                cur.execute(
+                    "INSERT INTO workout_plan_exercises (plan_id, exercise_id, order_index) VALUES (%s, %s, %s)",
+                    (plan_id, ex_id, next_order_index(cur, plan_id)))
             
             conn.commit()
 
@@ -303,7 +319,7 @@ def reorder_exercises(plan_id):
         # Update order_index for each exercise
         for index, ex_id in enumerate(exercise_ids):
             cur.execute(
-                "UPDATE workout_plan_exercises SET order_index = %s WHERE plan_id = %s AND exercise_id = %s",
+                "UPDATE workout_plan_exercises SET order_index = %s WHERE plan_id = %s AND exercise_id = %s AND is_active = TRUE",
                 (index, plan_id, ex_id)
             )
         

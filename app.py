@@ -7,6 +7,14 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 from flask_bcrypt import Bcrypt
 from flask_jwt_extended import JWTManager, create_access_token, get_jwt_identity, jwt_required
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from werkzeug.middleware.proxy_fix import ProxyFix
+from validators import (
+    ValidationError, validate_email, validate_password, validate_name,
+    validate_int, validate_number, validate_url, validate_text, validate_id_list,
+    SETS_MAX, REPS_MAX, WEIGHT_MAX,
+)
 
 # --- App Configuration ---
 load_dotenv()
@@ -29,7 +37,21 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("liftlog")
 
 app = Flask(__name__)
+# Render (and Cloudflare in front of it) terminate TLS and forward the client
+# IP in X-Forwarded-For; trust one hop so rate limits key on the real client.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 CORS(app, origins=CORS_ORIGINS)
+
+# Per-IP rate limits on the unauthenticated endpoints (brute force / mass signup).
+# In-memory storage is per gunicorn worker, which is fine at this scale; swap
+# RATELIMIT_STORAGE_URI for a Redis URL if the service ever runs more workers.
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    storage_uri=os.getenv("RATELIMIT_STORAGE_URI", "memory://"),
+    default_limits=[],
+    headers_enabled=True,
+)
 
 # Set JWT config before initializing JWTManager
 app.config['JWT_SECRET_KEY'] = JWT_SECRET_KEY
@@ -49,6 +71,15 @@ def get_body():
     return data if isinstance(data, dict) else {}
 
 # --- Error handling ---
+@app.errorhandler(ValidationError)
+def handle_validation_error(e):
+    return jsonify({"error": str(e)}), 400
+
+@app.errorhandler(429)
+def handle_rate_limited(e):
+    # Flask-Limiter adds Retry-After / X-RateLimit-* headers to the response itself.
+    return jsonify({"error": "Too many attempts. Please try again later."}), 429
+
 @app.errorhandler(HTTPException)
 def handle_http_error(e):
     # Keep Flask's semantics (404, 405, ...) but answer in JSON like every other route.
@@ -91,11 +122,11 @@ def health():
         conn.close()
 
 @app.route('/api/register', methods=['POST'])
+@limiter.limit("5 per hour")
 def register_user():
     data = get_body()
-    email, password = data.get('email'), data.get('password')
-    if not email or not password: 
-        return jsonify({"error": "Required fields missing"}), 400
+    email = validate_email(data.get('email'))
+    password = validate_password(data.get('password'))
     password_hash = bcrypt.generate_password_hash(password).decode('utf-8')
     conn = get_db_connection()
     cur = conn.cursor()
@@ -110,15 +141,18 @@ def register_user():
         conn.close()
 
 @app.route('/api/login', methods=['POST'])
+@limiter.limit("10 per minute")
 def login_user():
     data = get_body()
     email, password = data.get('email'), data.get('password')
-    if not email or not password:
+    if not isinstance(email, str) or not isinstance(password, str) or not email or not password:
         return jsonify({"error": "Required fields missing"}), 400
+    email = email.strip().lower()
     conn = get_db_connection()
     cur = conn.cursor()
     try:
-        cur.execute("SELECT * FROM users WHERE email = %s", (email,))
+        # Case-insensitive match so accounts created before emails were normalized still log in.
+        cur.execute("SELECT * FROM users WHERE LOWER(email) = %s", (email,))
         user = cur.fetchone()
     finally:
         cur.close()
@@ -137,7 +171,7 @@ def handle_workout_plans():
     
     try:
         if request.method == 'POST':
-            plan_name = get_body().get('name')
+            plan_name = validate_name(get_body().get('name'), "Plan name")
             cur.execute("INSERT INTO workout_plans (user_id, name) VALUES (%s, %s) RETURNING id", (current_user_id, plan_name))
             new_id = cur.fetchone()[0]
             conn.commit()
@@ -202,9 +236,7 @@ def handle_plan_exercises(plan_id):
             return jsonify([{"id":r[0],"name":r[1],"sets":r[2],"reps":r[3],"weight":float(r[4]) if r[4] else 0} for r in cur.fetchall()]), 200
 
         if request.method == 'POST':
-            name = get_body().get('name')
-            if not name or not name.strip():
-                return jsonify({"error": "Exercise name is required."}), 400
+            name = validate_name(get_body().get('name'), "Exercise name")
 
             cur.execute("SELECT id FROM exercises WHERE user_id = %s AND name = %s", (user_id, name))
             ex = cur.fetchone()
@@ -248,8 +280,8 @@ def handle_plan_exercises(plan_id):
 @jwt_required()
 def reorder_exercises(plan_id):
     user_id = get_jwt_identity()
-    exercise_ids = get_body().get('exercise_ids', [])
-    
+    exercise_ids = validate_id_list(get_body().get('exercise_ids'))
+
     conn = get_db_connection()
     cur = conn.cursor()
     try:
@@ -293,7 +325,12 @@ def handle_single_exercise(plan_id, exercise_id):
         
         if request.method == 'PUT':
             d = get_body()
-            cur.execute("UPDATE workout_plan_exercises SET sets=%s, reps=%s, weight=%s, video_url=%s, notes=%s WHERE plan_id=%s AND exercise_id=%s", (d.get('sets'), d.get('reps'), d.get('weight'), d.get('video_url'), d.get('notes'), plan_id, exercise_id))
+            sets = validate_int(d.get('sets'), "Sets", 0, SETS_MAX)
+            reps = validate_int(d.get('reps'), "Reps", 0, REPS_MAX)
+            weight = validate_number(d.get('weight'), "Weight", 0, WEIGHT_MAX)
+            video_url = validate_url(d.get('video_url'))
+            notes = validate_text(d.get('notes'))
+            cur.execute("UPDATE workout_plan_exercises SET sets=%s, reps=%s, weight=%s, video_url=%s, notes=%s WHERE plan_id=%s AND exercise_id=%s", (sets, reps, weight, video_url, notes, plan_id, exercise_id))
             conn.commit()
             return jsonify({"message": "Updated"}), 200
 

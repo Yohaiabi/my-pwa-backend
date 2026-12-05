@@ -79,9 +79,12 @@ def get_db_connection():
     returns a clean 503 instead of an AttributeError from conn.cursor()."""
     return psycopg2.connect(DATABASE_URL, connect_timeout=10)
 
-def next_order_index(cur, plan_id):
-    """Position for a newly added (or revived) exercise: after the last active one."""
-    cur.execute("SELECT COALESCE(MAX(order_index), -1) + 1 FROM workout_plan_exercises WHERE plan_id = %s AND is_active = TRUE", (plan_id,))
+def top_order_index(cur, plan_id):
+    """Position for a newly added (or revived) exercise: above the current first one.
+
+    The default list order is newest first; manual drag-and-drop reassigns
+    order_index from 0, so a negative value here is harmless."""
+    cur.execute("SELECT COALESCE(MIN(order_index), 1) - 1 FROM workout_plan_exercises WHERE plan_id = %s AND is_active = TRUE", (plan_id,))
     return cur.fetchone()[0]
 
 def get_body():
@@ -250,7 +253,7 @@ def handle_plan_exercises(plan_id):
                 FROM exercises e 
                 JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id 
                 WHERE wpe.plan_id = %s AND wpe.is_active = TRUE
-                ORDER BY wpe.order_index ASC, wpe.added_at ASC, wpe.id ASC
+                ORDER BY wpe.order_index ASC, wpe.added_at DESC, wpe.id DESC
             """
             cur.execute(sql, (plan_id,))
             return jsonify([{"id":r[0],"name":r[1],"sets":r[2],"reps":r[3],"weight":float(r[4]) if r[4] else 0} for r in cur.fetchall()]), 200
@@ -275,15 +278,15 @@ def handle_plan_exercises(plan_id):
                     return jsonify({"error": "This exercise is already in the plan."}), 409
                 else:
                     # Revive soft-deleted exercise: keeps its sets/reps/weight/notes
-                    # (a feature: "remembered history"), but goes to the end of the list.
+                    # (a feature: "remembered history"), but goes to the top like a new one.
                     cur.execute(
                         "UPDATE workout_plan_exercises SET is_active = TRUE, added_at = now(), order_index = %s "
                         "WHERE plan_id = %s AND exercise_id = %s",
-                        (next_order_index(cur, plan_id), plan_id, ex_id))
+                        (top_order_index(cur, plan_id), plan_id, ex_id))
             else:
                 cur.execute(
                     "INSERT INTO workout_plan_exercises (plan_id, exercise_id, order_index) VALUES (%s, %s, %s)",
-                    (plan_id, ex_id, next_order_index(cur, plan_id)))
+                    (plan_id, ex_id, top_order_index(cur, plan_id)))
             
             conn.commit()
 

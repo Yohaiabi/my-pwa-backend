@@ -59,6 +59,20 @@ app.config['JWT_ACCESS_TOKEN_EXPIRES'] = 3600
 bcrypt = Bcrypt(app)
 jwt = JWTManager(app)
 
+# flask-jwt-extended answers 422 for a token it cannot decode (malformed or
+# tampered). To the client that is the same as an expired one: not logged in.
+@jwt.invalid_token_loader
+def handle_invalid_token(reason):
+    return jsonify({"error": "Invalid token"}), 401
+
+@jwt.expired_token_loader
+def handle_expired_token(jwt_header, jwt_payload):
+    return jsonify({"error": "Token expired"}), 401
+
+@jwt.unauthorized_loader
+def handle_missing_token(reason):
+    return jsonify({"error": "Authorization required"}), 401
+
 def get_db_connection():
     """Open a connection. Raises on failure so the global error handler
     returns a clean 503 instead of an AttributeError from conn.cursor()."""
@@ -95,11 +109,7 @@ def handle_unexpected_error(e):
     log.exception("Unhandled error on %s %s", request.method, request.path)
     return jsonify({"error": "Internal server error"}), 500
 
-# --- Authentication & Test Endpoints ---
-@app.route('/api/test')
-def test_api(): 
-    return jsonify({"message": "Hello from Flask Backend!"})
-
+# --- Health & Authentication Endpoints ---
 @app.route('/api/health')
 def health():
     """Liveness + DB check. Point Render's health check and any keep-alive ping here:

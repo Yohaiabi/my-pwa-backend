@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS workout_plan_exercises (
     exercise_id INTEGER NOT NULL,
     sets        INTEGER DEFAULT 0,
     reps        INTEGER DEFAULT 0,
-    weight      NUMERIC(5, 2) DEFAULT 0,          -- kg, max 999.99
+    weight      NUMERIC(5, 2) DEFAULT 0,          -- in weight_unit, max 999.99
+    weight_unit VARCHAR(2) NOT NULL DEFAULT 'kg' CHECK (weight_unit IN ('kg', 'lb')),
     video_url   VARCHAR(500),
     notes       TEXT,
     is_active   BOOLEAN DEFAULT TRUE,

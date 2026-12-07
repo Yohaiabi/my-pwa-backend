@@ -15,6 +15,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from validators import (
     ValidationError, validate_email, validate_password, validate_name,
     validate_int, validate_number, validate_url, validate_text, validate_id_list,
+    validate_weight_unit,
     SETS_MAX, REPS_MAX, WEIGHT_MAX,
 )
 
@@ -300,14 +301,14 @@ def handle_plan_exercises(plan_id):
         if request.method == 'GET':
             # Fetch exercises ordered by order_index
             sql = """
-                SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight 
+                SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight, wpe.weight_unit
                 FROM exercises e 
                 JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id 
                 WHERE wpe.plan_id = %s AND wpe.is_active = TRUE
                 ORDER BY wpe.order_index ASC, wpe.added_at DESC, wpe.id DESC
             """
             cur.execute(sql, (plan_id,))
-            return jsonify([{"id":r[0],"name":r[1],"sets":r[2],"reps":r[3],"weight":float(r[4]) if r[4] else 0} for r in cur.fetchall()]), 200
+            return jsonify([{"id":r[0],"name":r[1],"sets":r[2],"reps":r[3],"weight":float(r[4]) if r[4] else 0,"weight_unit":r[5]} for r in cur.fetchall()]), 200
 
         if request.method == 'POST':
             name = validate_name(get_body().get('name'), "Exercise name")
@@ -342,9 +343,9 @@ def handle_plan_exercises(plan_id):
             conn.commit()
 
             # Fetch record for UI sync
-            cur.execute("SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight FROM exercises e JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id WHERE wpe.plan_id = %s AND wpe.exercise_id = %s", (plan_id, ex_id))
+            cur.execute("SELECT e.id, e.name, wpe.sets, wpe.reps, wpe.weight, wpe.weight_unit FROM exercises e JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id WHERE wpe.plan_id = %s AND wpe.exercise_id = %s", (plan_id, ex_id))
             row = cur.fetchone()
-            return jsonify({"id": row[0], "name": row[1], "sets": row[2] or 0, "reps": row[3] or 0, "weight": float(row[4]) if row[4] else 0}), 201
+            return jsonify({"id": row[0], "name": row[1], "sets": row[2] or 0, "reps": row[3] or 0, "weight": float(row[4]) if row[4] else 0, "weight_unit": row[5]}), 201
 
         if request.method == 'DELETE':
             cur.execute("UPDATE workout_plan_exercises SET is_active = FALSE WHERE plan_id = %s", (plan_id,))
@@ -398,10 +399,10 @@ def handle_single_exercise(plan_id, exercise_id):
             return jsonify({"error": "Access denied"}), 404
 
         if request.method == 'GET':
-            sql = "SELECT e.name, wpe.video_url, wpe.notes, wpe.sets, wpe.reps, wpe.weight FROM exercises e JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id WHERE wpe.plan_id = %s AND wpe.exercise_id = %s AND e.user_id = %s AND wpe.is_active = TRUE"
+            sql = "SELECT e.name, wpe.video_url, wpe.notes, wpe.sets, wpe.reps, wpe.weight, wpe.weight_unit FROM exercises e JOIN workout_plan_exercises wpe ON e.id = wpe.exercise_id WHERE wpe.plan_id = %s AND wpe.exercise_id = %s AND e.user_id = %s AND wpe.is_active = TRUE"
             cur.execute(sql, (plan_id, exercise_id, user_id))
             r = cur.fetchone()
-            return jsonify({"name":r[0],"video_url":r[1] or "","notes":r[2] or "","sets":r[3],"reps":r[4],"weight":float(r[5]) if r[5] else 0}) if r else (jsonify({"error":"Not found"}), 404)
+            return jsonify({"name":r[0],"video_url":r[1] or "","notes":r[2] or "","sets":r[3],"reps":r[4],"weight":float(r[5]) if r[5] else 0,"weight_unit":r[6]}) if r else (jsonify({"error":"Not found"}), 404)
         
         if request.method == 'PUT':
             d = get_body()
@@ -410,7 +411,9 @@ def handle_single_exercise(plan_id, exercise_id):
             weight = validate_number(d.get('weight'), "Weight", 0, WEIGHT_MAX)
             video_url = validate_url(d.get('video_url'))
             notes = validate_text(d.get('notes'))
-            cur.execute("UPDATE workout_plan_exercises SET sets=%s, reps=%s, weight=%s, video_url=%s, notes=%s WHERE plan_id=%s AND exercise_id=%s", (sets, reps, weight, video_url, notes, plan_id, exercise_id))
+            # Unit is optional so clients that predate it keep the stored one.
+            weight_unit = validate_weight_unit(d.get('weight_unit'))
+            cur.execute("UPDATE workout_plan_exercises SET sets=%s, reps=%s, weight=%s, weight_unit=COALESCE(%s, weight_unit), video_url=%s, notes=%s WHERE plan_id=%s AND exercise_id=%s", (sets, reps, weight, weight_unit, video_url, notes, plan_id, exercise_id))
             conn.commit()
             return jsonify({"message": "Updated"}), 200
 

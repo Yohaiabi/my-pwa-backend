@@ -99,14 +99,14 @@ def test_malformed_token_is_401_not_422(client):
 
 
 def test_login_is_rate_limited(client, flask_app):
-    import app as app_module
+    from extensions import limiter
 
-    app_module.limiter.enabled = True
+    limiter.enabled = True
     try:
         codes = [login(client).status_code for _ in range(11)]
     finally:
-        app_module.limiter.reset()
-        app_module.limiter.enabled = False
+        limiter.reset()
+        limiter.enabled = False
     assert codes[:10] == [401] * 10
     assert codes[10] == 429
 

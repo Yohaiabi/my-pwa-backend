@@ -67,13 +67,15 @@ def flask_app(database_url):
     os.environ["DATABASE_URL"] = database_url
     os.environ["JWT_SECRET_KEY"] = "test-secret-key-that-is-long-enough-for-hs256"
     os.environ["GOOGLE_CLIENT_ID"] = "test-client-id.apps.googleusercontent.com"
-    import app as app_module
+    import config
+    from app import app
+    from extensions import limiter
 
-    assert app_module.DATABASE_URL == database_url, "tests must not use the real database"
-    app_module.app.config.update(TESTING=True)
+    assert config.DATABASE_URL == database_url, "tests must not use the real database"
+    app.config.update(TESTING=True)
     # The per-IP limits would trip after a few tests; one test turns them back on.
-    app_module.limiter.enabled = False
-    return app_module.app
+    limiter.enabled = False
+    return app
 
 
 @pytest.fixture(autouse=True)

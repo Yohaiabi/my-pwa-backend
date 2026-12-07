@@ -1,4 +1,4 @@
--- LiftLog database schema (PostgreSQL / Neon).
+-- Chalk database schema (PostgreSQL / Neon).
 --
 -- Run once on an empty database:
 --   psql "$DATABASE_URL" -f schema.sql

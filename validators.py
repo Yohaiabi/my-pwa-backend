@@ -18,7 +18,8 @@ NOTES_MAX_LEN = 2000
 URL_MAX_LEN = 500              # video_url VARCHAR(500)
 SETS_MAX = 100
 REPS_MAX = 1000
-WEIGHT_MAX = 999.99            # kg; weight is NUMERIC(5,2)
+WEIGHT_MAX = 999.99            # in the exercise's own unit; NUMERIC(5,2)
+WEIGHT_UNITS = ("kg", "lb")
 
 
 class ValidationError(ValueError):
@@ -89,6 +90,15 @@ def validate_number(value, field, min_value=0.0, max_value=None):
     if number < min_value or (max_value is not None and number > max_value):
         raise ValidationError(f"{field} must be between {min_value:g} and {max_value:g}.")
     return number
+
+
+def validate_weight_unit(value, field="Weight unit"):
+    """"kg" or "lb". None/"" mean "not given" and return None."""
+    if value is None or value == "":
+        return None
+    if value not in WEIGHT_UNITS:
+        raise ValidationError(f"{field} must be one of: {', '.join(WEIGHT_UNITS)}")
+    return value
 
 
 def validate_url(value, field="Video URL"):
